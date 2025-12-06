@@ -1,4 +1,4 @@
-# Demo Scenario 3: AI Admin Monitors AI Platform
+# Scenario: AI Admin Monitors AI Platform
 
 ## Setup Guide
 
