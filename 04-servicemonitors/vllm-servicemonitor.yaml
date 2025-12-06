@@ -1,0 +1,29 @@
+# ServiceMonitor to scrape vLLM metrics from InferenceService pods
+# 
+# This tells Prometheus to collect metrics from vLLM model serving pods
+# Update the namespace selector to match where your models are deployed
+#
+# Apply with: oc apply -f vllm-servicemonitor.yaml
+#
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: vllm-metrics
+  namespace: openshift-user-workload-monitoring
+  labels:
+    app: vllm-monitoring
+spec:
+  endpoints:
+    - interval: 30s
+      port: http
+      scheme: http
+      path: /metrics
+  namespaceSelector:
+    matchNames:
+      - llmops-dev
+      - llmops-staging
+      - llmops-prod
+  selector:
+    matchLabels:
+      component: predictor
+

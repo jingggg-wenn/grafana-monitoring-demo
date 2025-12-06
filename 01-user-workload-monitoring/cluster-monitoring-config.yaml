@@ -1,0 +1,14 @@
+# Enable User Workload Monitoring in OpenShift
+# This allows Prometheus to scrape metrics from user namespaces
+#
+# Apply with: oc apply -f cluster-monitoring-config.yaml
+#
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cluster-monitoring-config
+  namespace: openshift-monitoring
+data:
+  config.yaml: |
+    enableUserWorkload: true
+

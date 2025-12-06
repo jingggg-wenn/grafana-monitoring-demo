@@ -1,0 +1,27 @@
+# PodMonitor to scrape vLLM metrics directly from pods
+# Use this if ServiceMonitor doesn't work (alternative approach)
+#
+# Apply with: oc apply -f vllm-podmonitor.yaml
+#
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: vllm-pod-metrics
+  namespace: openshift-user-workload-monitoring
+  labels:
+    app: vllm-monitoring
+spec:
+  podMetricsEndpoints:
+    - interval: 30s
+      port: http
+      scheme: http
+      path: /metrics
+  namespaceSelector:
+    matchNames:
+      - llmops-dev
+      - llmops-staging
+      - llmops-prod
+  selector:
+    matchLabels:
+      component: predictor
+

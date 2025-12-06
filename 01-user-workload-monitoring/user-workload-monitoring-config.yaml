@@ -1,0 +1,19 @@
+# Optional: Configure User Workload Monitoring settings
+# This ConfigMap allows you to customize retention, resources, etc.
+#
+# Apply with: oc apply -f user-workload-monitoring-config.yaml
+#
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: user-workload-monitoring-config
+  namespace: openshift-user-workload-monitoring
+data:
+  config.yaml: |
+    prometheus:
+      retention: 24h
+      resources:
+        requests:
+          cpu: 200m
+          memory: 1Gi
+
