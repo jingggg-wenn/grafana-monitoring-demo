@@ -1,14 +1,44 @@
-# Scenario: AI Admin Monitors AI Platform
+# Demo Scenario: AI Admin Monitors AI Platform
 
 ## Setup Guide
 
-This guide sets up GPU and vLLM inference monitoring using:
+This guide sets up GPU and vLLM inference monitoring with **persistent storage** for GPU cost optimization use cases:
 - OpenShift User Workload Monitoring (Prometheus)
-- Grafana Operator with custom dashboards
+- Grafana with persistent dashboards (survives node scaling)
 - DCGM metrics for GPU monitoring
 - vLLM metrics for inference performance
 
 **Estimated Setup Time:** 20-30 minutes
+
+**Key Feature:** Dashboards persist when you scale GPU nodes up/down to save costs!
+
+---
+
+## Quick Start (TL;DR)
+
+For the impatient - full setup in 5 commands:
+
+```bash
+# 1. Enable User Workload Monitoring
+oc apply -f 01-user-workload-monitoring/cluster-monitoring-config.yaml
+
+# 2. Create Grafana namespace
+oc create namespace grafana
+
+# 3. Create service account for Prometheus access
+oc apply -f 02-grafana-instance/grafana-sa-token.yaml
+GRAFANA_TOKEN=$(oc create token grafana-sa -n grafana --duration=8760h)
+
+# 4. Deploy Grafana with persistent storage (all-in-one)
+oc apply -f 02-grafana-instance/grafana-setup-simplified.yaml -n grafana
+
+# 5. Get Grafana URL
+echo "Grafana: https://$(oc get route grafana -n grafana -o jsonpath='{.spec.host}')"
+echo "Login: admin / admin123"
+echo "Token for datasource: Bearer $GRAFANA_TOKEN"
+```
+
+Then follow Step 3 below to configure the datasource.
 
 ---
 
@@ -345,9 +375,145 @@ For richer dashboards and better visualization, continue with the Grafana setup.
 
 ---
 
-## Step 2: Deploy Grafana (Direct Deployment)
+## Step 2: Deploy Grafana with Persistent Storage
 
-This step deploys Grafana using standard Kubernetes resources (Deployment, Service, Route). No Grafana Operator required - simpler and faster!
+This step deploys Grafana using standard Kubernetes resources with persistent storage built-in from the start.
+
+### Why Persistent Storage Matters for GPU Workloads
+
+When managing AI/ML workloads with GPUs, you'll frequently scale GPU nodes up and down to save costs:
+
+**Common Scenario:**
+```
+Day 1: Deploy models → GPU nodes running → Dashboards show metrics
+Night:  Stop models → Scale down GPU nodes (save $$$) → Grafana pod restarts
+Day 2: Start models → GPU nodes back up → WITHOUT persistence: Dashboards gone!
+                                        → WITH persistence: Dashboards intact ✅
+```
+
+**What Gets Preserved:**
+- ✅ Dashboard configurations and layouts
+- ✅ Datasource connections (Prometheus URL, tokens)
+- ✅ Alert rules and notifications
+- ✅ User preferences and folders
+- ✅ Installed plugins
+
+**What This Means:**
+- No need to reconfigure dashboards after every scale-down
+- Historical view of metrics across multiple deployment cycles
+- Faster time-to-insight when scaling back up
+- Better cost tracking across GPU usage periods
+
+### Understanding What Persists: Two Key Scenarios
+
+#### Scenario 1: Grafana Pod Dies/Restarts
+
+**WITHOUT PVC (Ephemeral Storage):**
+```
+Step 1: Create dashboards in Grafana
+        ↓
+Step 2: Grafana pod restarts (node scaling, update, etc.)
+        ↓
+Step 3: ❌ Dashboards GONE
+        ❌ Datasource config GONE
+        ❌ Need to recreate everything manually
+```
+
+**WITH PVC (Persistent Storage):**
+```
+Step 1: Create dashboards in Grafana
+        Dashboard configs saved to: /var/lib/grafana (mounted from PVC)
+        ↓
+Step 2: Grafana pod restarts
+        New pod mounts the same PVC at: /var/lib/grafana
+        ↓
+Step 3: ✅ Dashboards INTACT
+        ✅ Datasource config INTACT
+        ✅ Zero manual work
+```
+
+**Result:** The PVC protects your dashboard configurations when the Grafana pod restarts.
+
+#### Scenario 2: Model Deleted / GPU Nodes Scaled Down
+
+**Timeline Example:**
+```
+Day 1, 10:00: Model running, emitting metrics
+              Prometheus: Collecting metrics every 30s
+              Grafana: Displays metrics in dashboard
+
+Day 1, 18:00: Model deployment DELETED or GPU nodes scaled down
+              ↓
+              What happens:
+
+Model Pods:
+  Status: GONE ❌
+  Metrics: Stop being emitted
+              ↓
+Prometheus:
+  Status: Still running ✅
+  Old metrics: Still stored (retention: 15 days)
+  New metrics: Can't collect (pods gone)
+              ↓
+Grafana:
+  Status: Still running ✅
+  Dashboard configs: Still saved in PVC ✅
+  What you see: Historical data until 18:00, then flatline
+
+Day 2, 09:00: Model deployment CREATED again or GPU nodes scaled up
+              ↓
+              
+Model Pods:
+  Status: Running ✅
+  Metrics: Start emitting again
+              ↓
+Prometheus:
+  Status: Starts collecting new metrics ✅
+  Data timeline: [Old data] → [Gap] → [New data]
+              ↓
+Grafana:
+  Dashboard configs: Still there (from PVC) ✅
+  What you see: Historical data + gap + new data
+  Manual work needed: ZERO ✅
+```
+
+**Key Insight:** When the model is deleted or GPU nodes scale down:
+- Grafana does NOT lose dashboard data
+- You see historical metrics (before deletion) + gap (during deletion) + new metrics (after recreation)
+- Dashboard configs remain intact throughout
+
+**Visual Timeline:**
+```
+Time:    10:00    12:00    14:00    18:00    20:00    09:00    11:00
+         ├────────┼────────┼────────┼────────┼────────┼────────┤
+Model:   [████████████████████████████]       [████████████████]
+         Running ──────────────────▶ Deleted  ▶ Running ────▶
+
+Metrics: [████████████████████████████]       [████████████████]
+         Collected ────────────────▶  None     ▶ Collected ──▶
+         
+Dashboard
+Configs: [████████████████████████████████████████████████████]
+         Always present (stored in PVC) ──────────────────────▶
+
+What you
+see in
+Grafana: [Chart showing data──────────][flatline][New data──▶]
+```
+
+**What Gets Lost vs. What Persists:**
+
+| Event | Dashboard Configs | Datasource Settings | Historical Metrics | New Metrics |
+|-------|------------------|--------------------|--------------------|-------------|
+| **Grafana pod restart** | ✅ Persists (PVC) | ✅ Persists (PVC) | ✅ Persists (Prometheus) | ✅ Continues |
+| **Model deleted** | ✅ Persists (PVC) | ✅ Persists (PVC) | ✅ Persists (Prometheus) | ⏸️ Paused |
+| **GPU nodes scaled down** | ✅ Persists (PVC) | ✅ Persists (PVC) | ✅ Persists (Prometheus) | ⏸️ Paused |
+| **Namespace deleted** | ❌ Lost | ❌ Lost | ✅ Persists (Prometheus) | ❌ Lost |
+
+**The Bottom Line:**
+- **PVC helps with:** Grafana pod lifecycle (restarts, crashes, node scaling)
+- **PVC does NOT help with:** Model being deleted (different system - metrics just stop updating)
+- **The value:** After scaling GPU nodes down/up 100 times, you still have your dashboards configured. Without PVC, you'd need to recreate them 100 times!
 
 ### Step 2.1: Create Namespace for Grafana
 
@@ -389,23 +555,92 @@ echo "Bearer $GRAFANA_TOKEN"
 # Tokens cannot be retrieved once lost - you must regenerate if needed
 ```
 
-### Step 2.3: Deploy Grafana
+### Step 2.3: Understanding Persistent Storage
 
-The `grafana-deployment.yaml` file creates three resources:
-- **Deployment**: Runs the Grafana container
-- **Service**: Internal network access on port 3000
-- **Route**: External HTTPS URL
+Grafana will use a **PersistentVolumeClaim (PVC)** to store data on a persistent disk:
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│ Grafana Pod                                                 │
+│                                                             │
+│  ┌───────────────────────────────────────────────────────┐  │
+│  │ Container                                             │  │
+│  │                                                       │  │
+│  │  /var/lib/grafana ← Dashboards, datasources, config │  │
+│  │         ↓                                             │  │
+│  └─────────┼─────────────────────────────────────────────┘  │
+│            │                                                │
+└────────────┼────────────────────────────────────────────────┘
+             │ Mounted from PVC
+             ▼
+┌────────────────────────────────────────────────────────────┐
+│ PersistentVolume (AWS EBS / Azure Disk / etc.)            │
+│                                                            │
+│  • Survives pod restarts                                  │
+│  • Survives node scaling                                  │
+│  • 15 Gi storage for dashboards and config                │
+└────────────────────────────────────────────────────────────┘
+```
+
+**Storage Class:**
+The deployment uses your cluster's **default storage class**. For most AWS clusters, this is `gp3-csi` or `gp2-csi` (AWS EBS).
+
+To check your default storage class:
+```bash
+oc get storageclass | grep "(default)"
+```
+
+### Step 2.4: Deploy Grafana with Persistence
+
+We'll deploy everything in one command using the all-in-one configuration:
 
 ```bash
-# Deploy Grafana (Deployment + Service + Route)
-oc apply -f 02-grafana-instance/grafana-deployment.yaml -n grafana
+# Deploy Grafana with persistent storage (PVC + Deployment + Service + Route)
+oc apply -f 02-grafana-instance/grafana-setup-with-persistent-storage.yaml -n grafana
 
-# Wait for Grafana pod to be ready (this may take 1-2 minutes)
-oc get pods -n grafana -w
-# Expected: grafana-xxxxxxxxx-xxxxx   1/1   Running
+# This creates:
+# - PersistentVolumeClaim (15 Gi)
+# - Deployment (with persistent volume mounted)
+# - Service (ClusterIP)
+# - Route (HTTPS endpoint)
+```
+
+### Step 2.5: Wait for Deployment and PVC
+
+```bash
+# Watch pod and PVC creation
+oc get pods,pvc -n grafana -w
+
+# Expected output:
+# NAME                           READY   STATUS    RESTARTS   AGE
+# pod/grafana-xxxxxxxxxx-xxxxx   1/1     Running   0          30s
+#
+# NAME                                STATUS   VOLUME                                     CAPACITY
+# persistentvolumeclaim/grafana-pvc   Bound    pvc-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx   15Gi
+
+# Press Ctrl+C when pod shows 1/1 Running and PVC shows Bound
 
 # Alternative: Wait with timeout
-oc wait --for=condition=Ready pod -l app=grafana -n grafana --timeout=120s
+oc wait --for=condition=Ready pod -l app=grafana -n grafana --timeout=180s
+```
+
+**Understanding PVC States:**
+
+| State | Meaning | Action |
+|-------|---------|--------|
+| **Pending** | Waiting for volume provisioning | Wait 30-60 seconds |
+| **Bound** | Volume attached successfully | ✅ Ready to use |
+| **Lost** | Volume lost (rare) | Check storage class configuration |
+
+If PVC stays in `Pending` for more than 2 minutes:
+```bash
+# Check what's wrong
+oc describe pvc grafana-pvc -n grafana
+
+# Common issues:
+# - No storage class available
+# - Quota exceeded
+# - Storage provisioner not running
 ```
 
 ### Step 2.4: Verify Deployment
@@ -428,7 +663,30 @@ oc get deployment,service,route,pod -n grafana
 # pod/grafana-xxxxxxxxx-xxxxx   1/1     Running
 ```
 
-### Step 2.5: Get Grafana URL and Login
+### Step 2.6: Verify Persistent Storage is Working
+
+Before logging in, let's verify the persistent volume is properly mounted:
+
+```bash
+# Check PVC is bound to a volume
+oc get pvc grafana-pvc -n grafana
+
+# Expected:
+# NAME          STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS
+# grafana-pvc   Bound    pvc-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx   15Gi       RWO            gp3-csi
+
+# Verify volume is mounted inside the pod
+POD=$(oc get pods -n grafana -l app=grafana -o jsonpath='{.items[0].metadata.name}')
+oc exec -n grafana $POD -- df -h /var/lib/grafana
+
+# Expected output:
+# Filesystem      Size  Used Avail Use% Mounted on
+# /dev/xvdxx       15G  150M   14G   2% /var/lib/grafana
+```
+
+✅ If you see a device like `/dev/xvdxx` (not tmpfs), persistent storage is working!
+
+### Step 2.7: Get Grafana URL and Login
 
 ```bash
 # Get Grafana route URL
@@ -450,10 +708,36 @@ echo "https://$(oc get route grafana -n grafana -o jsonpath='{.spec.host}')"
 3. Login with admin / admin123
 4. You should see the Grafana home page
 
-### Troubleshooting
+### Step 2.8: Test Persistence (Critical for GPU Workloads)
+
+This test simulates what happens when you scale down GPU nodes:
 
 ```bash
-# If pod is not starting, check events
+# 1. Note your current pod name
+oc get pods -n grafana
+
+# 2. Restart the Grafana pod (simulates node scaling)
+oc delete pod -n grafana -l app=grafana
+
+# 3. Wait for new pod to start
+oc get pods -n grafana -w
+
+# 4. Login to Grafana again
+# ✅ Your dashboards and datasource should still be there!
+```
+
+**What This Test Proves:**
+- Dashboards survive pod restarts
+- Datasource configurations persist
+- No manual reconfiguration needed after scaling events
+- Your monitoring setup is resilient to node scaling
+
+### Troubleshooting
+
+#### Pod Not Starting
+
+```bash
+# Check events
 oc get events -n grafana --sort-by='.lastTimestamp' | tail -10
 
 # Check pod logs
@@ -461,6 +745,29 @@ oc logs -n grafana -l app=grafana --tail=50
 
 # Describe pod for more details
 oc describe pod -n grafana -l app=grafana
+```
+
+#### PVC Stuck in Pending
+
+```bash
+# Check PVC details
+oc describe pvc grafana-pvc -n grafana
+
+# Check if storage class exists
+oc get storageclass
+
+# If no default storage class, set one:
+oc patch storageclass gp3-csi -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+```
+
+#### Permission Errors in Logs
+
+If you see "permission denied" for `/var/lib/grafana`:
+
+```bash
+# Check the PVC is using correct permissions
+# This is usually auto-handled, but if issues persist:
+oc get deployment grafana -n grafana -o yaml | grep -A 5 securityContext
 ```
 
 ---
@@ -533,7 +840,7 @@ Make sure you have the token from Step 2.2. If you lost it, regenerate:
 
 ```bash
 GRAFANA_TOKEN=$(oc create token grafana-sa -n grafana --duration=8760h)
-echo "Token: $GRAFANA_TOKEN"
+echo "Bearer $GRAFANA_TOKEN"
 ```
 
 ### Step 3.2: Configure Datasource in Grafana UI
@@ -908,19 +1215,50 @@ oc get grafanadatasource -n grafana
 
 ## Cleanup
 
-```bash
-# Delete Grafana deployment, service, and route
-oc delete -f 02-grafana-instance/grafana-deployment.yaml -n grafana
+### Remove Grafana Only
 
-# Delete Grafana service account
+```bash
+# Delete all Grafana resources (keeps PVC and data)
+oc delete deployment,service,route grafana -n grafana
+
+# Delete service account
 oc delete -f 02-grafana-instance/grafana-sa-token.yaml
 
-# Delete the grafana namespace (removes everything in it)
+# PVC is NOT deleted (data preserved for future use)
+```
+
+### Complete Cleanup (Including Data)
+
+```bash
+# Option 1: Delete entire namespace (removes everything including data)
 oc delete namespace grafana
+
+# Option 2: Delete resources individually
+oc delete -f 02-grafana-instance/grafana-setup-simplified.yaml -n grafana
+oc delete -f 02-grafana-instance/grafana-sa-token.yaml
 
 # Keep User Workload Monitoring (usually want to keep this)
 # To disable:
 # oc delete -f 01-user-workload-monitoring/cluster-monitoring-config.yaml
+```
+
+### Cost Considerations
+
+**Storage costs continue even when Grafana pod is not running:**
+- AWS EBS: ~$0.10/GB/month
+- 15 Gi PVC = ~$1.50/month
+- Negligible compared to GPU node costs ($1-5/hour)
+
+**To completely stop storage costs:**
+```bash
+# Export dashboards first (optional)
+oc exec -n grafana $(oc get pods -n grafana -l app=grafana -o jsonpath='{.items[0].metadata.name}') -- \
+  tar czf /tmp/grafana-backup.tar.gz /var/lib/grafana
+
+oc cp grafana/$(oc get pods -n grafana -l app=grafana -o jsonpath='{.items[0].metadata.name}'):/tmp/grafana-backup.tar.gz ./grafana-backup.tar.gz
+
+# Then delete everything including PVC
+oc delete namespace grafana
 ```
 
 ---
@@ -930,6 +1268,13 @@ oc delete namespace grafana
 ```bash
 # Get Grafana URL
 oc get route grafana -n grafana -o jsonpath='{.spec.host}'
+
+# Check Grafana pod and persistent storage
+oc get pods,pvc -n grafana
+oc exec -n grafana $(oc get pods -n grafana -l app=grafana -o jsonpath='{.items[0].metadata.name}') -- df -h /var/lib/grafana
+
+# Regenerate token if needed
+oc create token grafana-sa -n grafana --duration=8760h
 
 # Check all monitoring pods
 oc get pods -n openshift-user-workload-monitoring
@@ -943,11 +1288,14 @@ oc exec -n llmops-dev $POD -- curl -s localhost:8080/metrics | grep vllm
 # Test DCGM metrics
 oc exec -n nvidia-gpu-operator $(oc get pods -n nvidia-gpu-operator -l app=nvidia-dcgm-exporter -o jsonpath='{.items[0].metadata.name}') -- curl -s localhost:9400/metrics | grep DCGM
 
-# Check PodMonitors
+# Check PodMonitors and ServiceMonitors
 oc get podmonitor -A
-
-# Check ServiceMonitors
 oc get servicemonitor -A
+
+# Backup Grafana data
+oc exec -n grafana $(oc get pods -n grafana -l app=grafana -o jsonpath='{.items[0].metadata.name}') -- \
+  tar czf /tmp/grafana-backup.tar.gz /var/lib/grafana
+oc cp grafana/$(oc get pods -n grafana -l app=grafana -o jsonpath='{.items[0].metadata.name}'):/tmp/grafana-backup.tar.gz ./grafana-backup.tar.gz
 ```
 
 ---
@@ -1016,3 +1364,41 @@ Only when:
 ### Q: How long are metrics retained?
 
 Default retention is 15 days for system Prometheus, 24 hours for User Workload (configurable in `user-workload-monitoring-config.yaml`).
+
+### Q: Why is persistent storage so important for GPU workloads?
+
+GPU nodes are expensive! Common cost-saving strategies:
+- **Scale down at night:** Stop models, scale GPU nodes to 0
+- **Dev/test cycles:** Spin up for testing, tear down after
+- **On-demand inference:** Scale based on traffic
+
+**Without persistence:** Every scale event requires:
+1. ❌ Recreate all dashboards manually
+2. ❌ Reconfigure Prometheus datasource
+3. ❌ Re-import dashboard JSONs
+4. ❌ Set up alerts again
+5. ❌ Lost historical context
+
+**With persistence (this guide):** 
+1. ✅ Dashboards automatically available
+2. ✅ Datasource already configured
+3. ✅ Historical data context preserved
+4. ✅ Zero manual intervention
+5. ✅ Faster time to insight
+
+### Q: What happens to the actual metrics data when nodes scale down?
+
+**Important distinction:**
+- **Grafana (this guide):** Stores dashboard **configurations** (queries, panels, layouts)
+- **Prometheus:** Stores actual **metrics data** (time series)
+
+When GPU nodes scale down:
+- **Grafana PVC:** Dashboard configs persist ✅
+- **Prometheus:** Metrics persist (default 15 days for system, 24h for user workload) ✅
+- **GPU metrics:** Stop collecting (nodes are gone) ⚠️
+- **vLLM metrics:** Stop collecting (models are stopped) ⚠️
+
+When GPU nodes scale back up:
+- **Grafana:** Dashboards instantly available ✅
+- **Prometheus:** Starts collecting new metrics ✅
+- **Dashboard shows:** Gap during downtime, then new data continues ✅
